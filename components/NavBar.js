@@ -12,7 +12,7 @@ const NAV_LINKS = [
   { label: "Our Solution", href: "/#solution" },
   { label: "Constellation", href: "/#sensors" },
   { label: "Image Analytics", href: "/image-analytics" },
-  { label: "Test", href: "/test" },
+  // { label: "Test", href: "/test" },
 ];
 
 export default function NavBar() {
