@@ -1,5 +1,5 @@
 [Unit]
-Description=Bharat Space website (Next.js on 127.0.0.1:__PORT__, public path /Bharat)
+Description=Bharat Space website (Next.js on 127.0.0.1:__PORT__, public at bharatspace.co)
 After=network.target
 StartLimitIntervalSec=60
 StartLimitBurst=5
@@ -10,7 +10,8 @@ User=__USER__
 Group=__USER__
 WorkingDirectory=__APP_DIR__
 Environment=NODE_ENV=production
-Environment=NEXT_PUBLIC_BASE_PATH=/Bharat
+Environment=NEXT_PUBLIC_BASE_PATH=
+Environment=NEXT_PUBLIC_SITE_URL=https://bharatspace.co
 ExecStart=__NODE__ __APP_DIR__/node_modules/next/dist/bin/next start -H 127.0.0.1 -p __PORT__
 Restart=on-failure
 RestartSec=5

@@ -1,11 +1,12 @@
 /** @type {import('next').NextConfig} */
-// Empty in local dev and on Vercel, so those stay at /. The VPS deploy script
-// sets NEXT_PUBLIC_BASE_PATH=/Bharat before `next build`.
+// Empty unless a host sets NEXT_PUBLIC_BASE_PATH. Production on the VPS is
+// served at http://bharatspace.co and http://www.bharatspace.co, so the
+// deploy script leaves this empty.
 const basePath = (process.env.NEXT_PUBLIC_BASE_PATH || "").replace(/\/$/, "");
 
 const nextConfig = {
   reactStrictMode: true,
-  basePath,
+  ...(basePath ? { basePath } : {}),
   async headers() {
     return [
       {

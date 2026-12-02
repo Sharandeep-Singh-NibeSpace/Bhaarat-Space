@@ -26,6 +26,8 @@ LISTEN_80 = re.compile(
     r"listen\s+(?:\[::\]:|0\.0\.0\.0:|\*:)?80(?!\d)"
 )
 CATCHALL_NAMES = {"_", PUBLIC_IP, "localhost", "127.0.0.1"}
+# The domain vhost is a separate file. Never insert the shared-IP include into it.
+DOMAIN_NAMES = {"bharatspace.co", "www.bharatspace.co"}
 
 
 def closing_brace(text, open_index):
@@ -66,12 +68,14 @@ def score_server(block, order):
     """Higher score is the server that receives http://PUBLIC_IP/."""
     if not LISTEN_80.search(block):
         return None
+    names = server_names(block)
+    if any(name in DOMAIN_NAMES for name in names):
+        return None
     score = 0.0
     reasons = []
     if re.search(r"\bdefault_server\b", block):
         score += 100
         reasons.append("default_server")
-    names = server_names(block)
     if PUBLIC_IP in names:
         score += 80
         reasons.append("server_name is the public IP")

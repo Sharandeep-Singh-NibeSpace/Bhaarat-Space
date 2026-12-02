@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # Deploy Bharat Space beside the apps already on this VPS.
 #
-# Public URL: http://200.97.168.12/Bharat
-# This script only adds a /Bharat location to the one server that answers
-# that IP. It does not stop nginx or any other site. It listens on
+# Public URLs:
+#   http://bharatspace.co
+#   http://www.bharatspace.co
+# The old address http://200.97.168.12/Bharat forwards to http://bharatspace.co.
+#
+# The domain is a new nginx server file. The sites already on this VPS
+# are not edited. The shared IP server only gains a redirect for /Bharat.
+# This script does not stop nginx or any other site. It listens on
 # 127.0.0.1:3010. If another program already owns 3010, this app moves to
 # the next free port and that program is left running.
 #
@@ -20,11 +25,20 @@ set -euo pipefail
 
 APP_DIR=/var/www/bharat-space
 PORT=3010
-BASE_PATH=/Bharat
+# The domain serves the site at /. No path prefix.
+BASE_PATH=
 SNIPPET_DIR=/etc/nginx/snippets
 SNIPPET_FILE="$SNIPPET_DIR/bharat-space.conf"
 SERVICE_NAME=bharat-space
 PUBLIC_IP=200.97.168.12
+DOMAIN=bharatspace.co
+WWW_DOMAIN=www.bharatspace.co
+SITE_URL="https://${DOMAIN}"
+VHOST_FILE=""
+VHOST_LINK=""
+VHOST_BACKUP=""
+VHOST_LINK_BACKUP=""
+VHOST_INSTALLED=0
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "Run this script as root: bash deploy/deploy-bharat.sh"
@@ -81,6 +95,11 @@ if grep -q '^NEXT_PUBLIC_BASE_PATH=' "$ENV_FILE"; then
 else
   printf '\nNEXT_PUBLIC_BASE_PATH=%s\n' "$BASE_PATH" >> "$ENV_FILE"
 fi
+if grep -q '^NEXT_PUBLIC_SITE_URL=' "$ENV_FILE"; then
+  sed -i "s|^NEXT_PUBLIC_SITE_URL=.*|NEXT_PUBLIC_SITE_URL=${SITE_URL}|" "$ENV_FILE"
+else
+  printf '\nNEXT_PUBLIC_SITE_URL=%s\n' "$SITE_URL" >> "$ENV_FILE"
+fi
 
 if ! command -v node >/dev/null 2>&1; then
   if [ -s /root/.nvm/nvm.sh ]; then
@@ -109,6 +128,7 @@ echo "Using Node $(node -v) at $NODE_BIN"
 
 cd "$APP_DIR"
 export NEXT_PUBLIC_BASE_PATH="$BASE_PATH"
+export NEXT_PUBLIC_SITE_URL="$SITE_URL"
 # Always install and build the copied/pulled source. Checking only the
 # existing build's basePath can leave old application code running after a
 # deploy, even when the source files have changed.
@@ -188,6 +208,76 @@ http_location() {
   ' "$1" "${2:-}"
 }
 
+# The domain lives in its own nginx file. On failure, put that file back
+# and leave investor-cms, nibe-limited, and the default site untouched.
+remove_domain_vhost() {
+  if [ "$VHOST_INSTALLED" -ne 1 ]; then
+    return 0
+  fi
+  if [ -n "$VHOST_BACKUP" ] && [ -f "$VHOST_BACKUP" ]; then
+    cp -a "$VHOST_BACKUP" "$VHOST_FILE"
+  else
+    rm -f "$VHOST_FILE"
+  fi
+  if [ -n "$VHOST_LINK" ]; then
+    if [ -n "$VHOST_LINK_BACKUP" ] && [ -e "$VHOST_LINK_BACKUP" ]; then
+      rm -f "$VHOST_LINK"
+      cp -a "$VHOST_LINK_BACKUP" "$VHOST_LINK"
+    else
+      rm -f "$VHOST_LINK"
+    fi
+  fi
+  VHOST_INSTALLED=0
+}
+
+install_domain_vhost() {
+  if [ -d /etc/nginx/sites-available ] && [ -d /etc/nginx/sites-enabled ]; then
+    VHOST_FILE=/etc/nginx/sites-available/${DOMAIN}
+    VHOST_LINK=/etc/nginx/sites-enabled/${DOMAIN}
+  elif [ -d /etc/nginx/conf.d ]; then
+    VHOST_FILE=/etc/nginx/conf.d/${DOMAIN}.conf
+    VHOST_LINK=""
+  else
+    echo "Could not find sites-enabled or conf.d. The domain was not added. Other sites were not changed."
+    cp -a "$BACKUP" "$NGINX_TARGET"
+    exit 1
+  fi
+
+  case "$VHOST_FILE" in
+    *investor-cms*|*nibe-limited*|*sites-available/default*|*sites-enabled/default*)
+      echo "Refusing to write ${DOMAIN} into an existing site file."
+      cp -a "$BACKUP" "$NGINX_TARGET"
+      exit 1
+      ;;
+  esac
+
+  if [ -e "$VHOST_FILE" ]; then
+    VHOST_BACKUP="${VHOST_FILE}.bak-bharat-$(date +%Y%m%d%H%M%S)"
+    cp -a "$VHOST_FILE" "$VHOST_BACKUP"
+  fi
+  if [ -n "$VHOST_LINK" ] && [ -e "$VHOST_LINK" ]; then
+    if [ ! -L "$VHOST_LINK" ]; then
+      echo "Refusing to replace $VHOST_LINK because it is not a symlink. Other sites were not changed."
+      cp -a "$BACKUP" "$NGINX_TARGET"
+      exit 1
+    fi
+    VHOST_LINK_BACKUP="${VHOST_LINK}.bak-bharat-$(date +%Y%m%d%H%M%S)"
+    cp -a "$VHOST_LINK" "$VHOST_LINK_BACKUP"
+  fi
+
+  sed "s|__PORT__|${PORT}|g" "$APP_DIR/deploy/nginx-bharatspace-vhost.conf" > "$VHOST_FILE"
+  if [ -n "$VHOST_LINK" ]; then
+    ln -sfn "$VHOST_FILE" "$VHOST_LINK"
+  fi
+  VHOST_INSTALLED=1
+  echo "Domain server written to $VHOST_FILE. Existing site files were not edited."
+}
+
+restore_shared_and_domain() {
+  remove_domain_vhost
+  cp -a "$BACKUP" "$NGINX_TARGET"
+}
+
 if id www-data >/dev/null 2>&1 && [[ "$NODE_BIN" != /root/* ]]; then
   SERVICE_USER=www-data
 else
@@ -214,7 +304,7 @@ port_busy() {
 ALREADY_UP=0
 if systemctl is-active --quiet "$SERVICE_NAME"; then
   running_port=$(systemctl show -p ExecStart --value "$SERVICE_NAME" 2>/dev/null | grep -oE '\-p[[:space:]]*[0-9]+' | grep -oE '[0-9]+' | head -n 1 || true)
-  if [ -n "${running_port:-}" ] && [ "$(http_code "http://127.0.0.1:${running_port}${BASE_PATH}")" = "200" ]; then
+  if [ -n "${running_port:-}" ] && [ "$(http_code "http://127.0.0.1:${running_port}/")" = "200" ]; then
     PORT="$running_port"
     ALREADY_UP=1
     echo "Bharat Space is already running on 127.0.0.1:${PORT}. It will be restarted with the new build."
@@ -266,10 +356,10 @@ else
   systemctl restart "$SERVICE_NAME"
 fi
 
-# Next.js requires the /Bharat prefix. http://127.0.0.1:3010/ is a 404.
+# The app answers at /. A /Bharat build must not be published on the domain.
 ready=0
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-  if [ "$(http_code "http://127.0.0.1:${PORT}${BASE_PATH}")" = "200" ]; then
+  if [ "$(http_code "http://127.0.0.1:${PORT}/")" = "200" ]; then
     ready=1
     break
   fi
@@ -277,23 +367,27 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
 done
 
 if [ "$ready" -ne 1 ]; then
-  echo "Bharat Space did not answer on 127.0.0.1:${PORT}${BASE_PATH}"
+  echo "Bharat Space did not answer on http://127.0.0.1:${PORT}/"
   ss -ltnp | grep ":${PORT}" || true
   systemctl status "$SERVICE_NAME" --no-pager || true
   journalctl -u "$SERVICE_NAME" -n 40 --no-pager || true
   exit 1
 fi
 
-home_html=$(http_body "http://127.0.0.1:${PORT}${BASE_PATH}")
-if ! grep -q "${BASE_PATH}/_next/" <<<"$home_html"; then
-  echo "The build is not prefixed with ${BASE_PATH}. nginx was not changed."
+home_html=$(http_body "http://127.0.0.1:${PORT}/")
+if ! grep -q '/_next/' <<<"$home_html" || grep -q '/Bharat/_next/' <<<"$home_html"; then
+  echo "The build is not served at /. nginx was not changed."
+  exit 1
+fi
+if ! grep -q 'Multi-Mission EO' <<<"$home_html"; then
+  echo "http://127.0.0.1:${PORT}/ did not serve the Bharat Space homepage. nginx was not changed."
   exit 1
 fi
 
 for path in /about /contact /image-analytics /test /images/EO.avif; do
-  code=$(http_code "http://127.0.0.1:${PORT}${BASE_PATH}${path}")
+  code=$(http_code "http://127.0.0.1:${PORT}${path}")
   if [ "$code" != "200" ]; then
-    echo "Expected 200 from http://127.0.0.1:${PORT}${BASE_PATH}${path} but got ${code}. nginx was not changed."
+    echo "Expected 200 from http://127.0.0.1:${PORT}${path} but got ${code}. nginx was not changed."
     exit 1
   fi
 done
@@ -307,7 +401,7 @@ export BHARAT_PUBLIC_IP="$PUBLIC_IP"
 if [ -n "${NGINX_FILE:-}" ]; then
   NGINX_TARGET=$(readlink -f "$NGINX_FILE")
 else
-  echo "The app is running on 127.0.0.1:${PORT}${BASE_PATH}"
+  echo "The app is running on http://127.0.0.1:${PORT}/"
   echo "Choosing the nginx server that answers http://${PUBLIC_IP}/ ."
   echo "Other nginx files are not edited, and nginx is only reloaded."
   if ! NGINX_TARGET=$(python3 "$APP_DIR/deploy/insert_nginx_include.py" --find); then
@@ -342,6 +436,8 @@ if [ -n "$EXTRA" ]; then
   exit 1
 fi
 
+install_domain_vhost
+
 # Status codes for the sites that were already deployed. /Bharat is new, so it
 # is not part of this list.
 EXISTING_PATHS=(
@@ -367,8 +463,8 @@ snapshot_codes() {
 BEFORE_CODES=$(snapshot_codes)
 
 if ! nginx -t; then
-  echo "nginx -t failed. Restoring $BACKUP"
-  cp -a "$BACKUP" "$NGINX_TARGET"
+  echo "nginx -t failed. Restoring the shared site and removing the domain server."
+  restore_shared_and_domain
   nginx -t
   exit 1
 fi
@@ -388,59 +484,73 @@ if [ "$BEFORE_CODES" != "$AFTER_CODES" ]; then
   echo "$BEFORE_CODES"
   echo "After:"
   echo "$AFTER_CODES"
-  cp -a "$BACKUP" "$NGINX_TARGET"
+  restore_shared_and_domain
   nginx -t
   systemctl reload nginx
   exit 1
 fi
 
-public_html=$(http_body "http://127.0.0.1${BASE_PATH}" "$PUBLIC_IP" || true)
-if ! grep -q "${BASE_PATH}/_next/" <<<"$public_html"; then
-  echo "http://127.0.0.1${BASE_PATH} did not serve Bharat Space. Restoring $BACKUP"
-  cp -a "$BACKUP" "$NGINX_TARGET"
-  nginx -t
-  systemctl reload nginx
-  exit 1
-fi
-
-for path in \
-  "${BASE_PATH}/about" \
-  "${BASE_PATH}/contact" \
-  "${BASE_PATH}/image-analytics" \
-  "${BASE_PATH}/test" \
-  "${BASE_PATH}/images/EO.avif"
-do
-  code=$(http_code "http://127.0.0.1${path}" "$PUBLIC_IP")
-  if [ "$code" != "200" ]; then
-    echo "http://127.0.0.1${path} returned ${code} through nginx. Restoring $BACKUP"
-    cp -a "$BACKUP" "$NGINX_TARGET"
+# Old /Bharat links on the shared IP forward to the domain. / itself stays
+# with the site that already owns it.
+old_home=$(http_location "http://127.0.0.1/Bharat" "$PUBLIC_IP" || true)
+case "$old_home" in
+  "http://${DOMAIN}/"|"http://${DOMAIN}"|"https://${DOMAIN}/"|"https://${DOMAIN}")
+    ;;
+  *)
+    echo "http://${PUBLIC_IP}/Bharat redirected to '${old_home}' instead of http://${DOMAIN}/. Restoring $BACKUP"
+    restore_shared_and_domain
     nginx -t
     systemctl reload nginx
     exit 1
-  fi
-done
-
-redirect=$(http_location "http://127.0.0.1${BASE_PATH}/about/" "$PUBLIC_IP" || true)
-case "$redirect" in
-  "${BASE_PATH}/about"|"${BASE_PATH}/about/"|\
-  "http://${PUBLIC_IP}${BASE_PATH}/about"|"http://${PUBLIC_IP}${BASE_PATH}/about/"|\
-  "http://127.0.0.1${BASE_PATH}/about"|"http://127.0.0.1${BASE_PATH}/about/")
-    redirect_ok=1
-    ;;
-  *)
-    redirect_ok=0
     ;;
 esac
-if [ "$redirect_ok" -ne 1 ]; then
-  echo "Trailing-slash redirect went to '${redirect}' instead of ${BASE_PATH}/about. Restoring $BACKUP"
-  cp -a "$BACKUP" "$NGINX_TARGET"
+
+domain_failed() {
+  echo "$1"
+  echo "Removing the ${DOMAIN} server and restoring the shared site."
+  restore_shared_and_domain
   nginx -t
   systemctl reload nginx
   exit 1
-fi
+}
+
+for host in "$DOMAIN" "$WWW_DOMAIN"; do
+  code=$(http_code "http://127.0.0.1/" "$host")
+  html=$(http_body "http://127.0.0.1/" "$host" || true)
+  if [ "$code" != "200" ]; then
+    domain_failed "http://${host}/ returned ${code}."
+  fi
+  if ! grep -q '/_next/' <<<"$html" || grep -q '/Bharat/_next/' <<<"$html"; then
+    domain_failed "http://${host}/ is not serving the site at /."
+  fi
+  if ! grep -q 'Multi-Mission EO' <<<"$html"; then
+    domain_failed "http://${host}/ did not serve the Bharat Space homepage."
+  fi
+done
+
+for path in /about /contact /image-analytics /test /images/EO.avif; do
+  code=$(http_code "http://127.0.0.1${path}" "$DOMAIN")
+  if [ "$code" != "200" ]; then
+    domain_failed "http://${DOMAIN}${path} returned ${code}."
+  fi
+done
+
+redirect=$(http_location "http://127.0.0.1/about/" "$DOMAIN" || true)
+case "$redirect" in
+  "/about"|"/about/"|\
+  "http://${DOMAIN}/about"|"http://${DOMAIN}/about/"|\
+  "https://${DOMAIN}/about"|"https://${DOMAIN}/about/")
+    ;;
+  *)
+    domain_failed "Trailing-slash redirect went to '${redirect}' instead of /about."
+    ;;
+esac
 
 echo
-echo "Bharat Space is live at http://${PUBLIC_IP}${BASE_PATH}"
+echo "Bharat Space is live at:"
+echo "  http://${DOMAIN}"
+echo "  http://${WWW_DOMAIN}"
+echo "http://${PUBLIC_IP}/Bharat forwards to http://${DOMAIN}/"
 echo "No other web application was stopped."
 echo "Other nginx locations were checked and their status codes did not change."
 echo "Logs: journalctl -u ${SERVICE_NAME} -n 50 --no-pager"
